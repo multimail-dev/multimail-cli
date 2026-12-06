@@ -1,0 +1,87 @@
+name: Release
+
+# Tag push (v*) builds, signs, attests, and publishes a GitHub release.
+# workflow_dispatch is a dry run: it builds a snapshot and runs the gates,
+# but does not sign, attest, or publish anything. Signing only on tags keeps
+# the Sigstore certificate identity fixed to
+#   https://github.com/multimail-dev/multimail-cli/.github/workflows/release.yml@refs/tags/v*
+# which is what the README verification commands pin.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # create the GitHub release and upload assets
+      id-token: write # OIDC token for keyless Sigstore signing and attestations
+      attestations: write # store build provenance attestations
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.3"
+          check-latest: false
+          cache: false # no shared build cache in the release path
+
+      - name: Gate - hybrid ML-KEM TLS must not be disabled
+        run: |
+          set -euo pipefail
+          defaults="$(go list -f '{{.ImportPath}} {{.DefaultGODEBUG}}' ./cmd/...)"
+          echo "$defaults"
+          for bad in tlsmlkem=0 tlssecpmlkem=0 tlssha1=1 rsa1024min=0; do
+            if grep -q "$bad" <<<"$defaults"; then
+              echo "::error::DefaultGODEBUG contains $bad; release binaries would weaken TLS"
+              exit 1
+            fi
+          done
+
+      - name: Test
+        run: go test ./...
+
+      - name: Install cosign
+        if: github.event_name == 'push'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (installs cosign v3.1.5)
+
+      - name: GoReleaser (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.4
+          args: release --snapshot --clean --skip=sign,homebrew
+
+      - name: GoReleaser (release)
+        if: github.event_name == 'push'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.4
+          # Homebrew tap publishing is skipped: the configured tap repository
+          # does not exist yet and GITHUB_TOKEN cannot push to another repo.
+          args: release --clean --skip=homebrew
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt

@@ -10,3 +10,6 @@ build/
 
 # Raw OpenAPI spec (used locally by printing-press, not for public repo)
 spec.json
+
+# GoReleaser output
+dist/
