@@ -32,6 +32,45 @@ This installs the CLI only — no skill.
 
 Download a pre-built binary for your platform from the [latest release](https://github.com/mvanhorn/printing-press-library/releases/tag/multimail-current). On macOS, clear the Gatekeeper quarantine: `xattr -d com.apple.quarantine <binary>`. On Unix, mark it executable: `chmod +x <binary>`.
 
+### Verifying releases
+
+Releases published from this repository by `.github/workflows/release.yml` carry two independent proofs. The binaries linked above are built from the printing-press-library repository and are not covered.
+
+1. `checksums.txt` (SHA-256 of every archive) is signed with keyless Sigstore. The signature bundle is `checksums.txt.sigstore.json`.
+2. Every archive has a GitHub build-provenance attestation (SLSA provenance).
+
+Set `TAG` to the release you downloaded, for example `TAG=v1.2.3`. Then check the signature on the checksum file and the archive against it:
+
+```bash
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/multimail-dev/multimail-cli/.github/workflows/release.yml@refs/tags/${TAG}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+shasum -a 256 --ignore-missing -c checksums.txt
+```
+
+Check the build provenance of an archive:
+
+```bash
+gh attestation verify multimail-pp-cli_*_darwin_arm64.tar.gz \
+  --repo multimail-dev/multimail-cli \
+  --signer-workflow multimail-dev/multimail-cli/.github/workflows/release.yml
+```
+
+**Post-quantum status.** These signatures are classical and transitional. Sigstore keyless signing uses an ephemeral ECDSA P-256 key, and the Fulcio certificate authority and Rekor log keys are classical as well. cosign (v3.1.x) offers no ML-DSA (FIPS 204) signing algorithm, so no post-quantum signature is available through this toolchain today. We will switch to ML-DSA when cosign and Sigstore's public instance support it. SHA-256 in `checksums.txt` keeps a ~128-bit preimage margin against quantum search, and the signature binds it.
+
+Maintainers who want a long-lived key alongside keyless signing can co-sign offline with P-384 (or RSA-3072: `-algorithm RSA -pkeyopt rsa_keygen_bits:3072`). Keep the private key off CI and publish the public key before relying on it:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out p384.pem
+cosign import-key-pair --key p384.pem        # writes import-cosign.key / import-cosign.pub
+cosign sign-blob --key import-cosign.key --bundle checksums.txt.p384.sigstore.json --yes checksums.txt
+gh release upload "$TAG" checksums.txt.p384.sigstore.json
+# verify:
+cosign verify-blob --key import-cosign.pub --bundle checksums.txt.p384.sigstore.json checksums.txt
+```
+
 <!-- pp-hermes-install-anchor -->
 ## Install for Hermes
 

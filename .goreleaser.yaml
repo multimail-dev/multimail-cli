@@ -39,6 +39,38 @@ archives:
         formats: [zip]
 checksum:
   name_template: checksums.txt
+  # SHA-256 on purpose: Homebrew formulas and `shasum -a 256 -c` expect it,
+  # and GitHub artifact attestations record SHA-256 subject digests. The file
+  # is protected by the Sigstore signature below, so its integrity rests on
+  # that signature, not on the digest length. SHA-256 keeps a ~128-bit
+  # preimage margin against Grover-style quantum search.
+  algorithm: sha256
+
+# Release signing: sign checksums.txt, which covers every archive.
+#
+# Keyless Sigstore signing: cosign gets a short-lived certificate from Fulcio,
+# bound to the GitHub Actions OIDC identity of .github/workflows/release.yml,
+# and logs the signature in the public Rekor transparency log. No private key
+# lives in git or in repository secrets.
+#
+# Transitional, NOT post-quantum: the ephemeral signing key is classical ECDSA
+# P-256 (cosign's sign-blob --signing-algorithm default), and the Fulcio CA and
+# Rekor log keys are classical too. cosign v3.1.x lists only ECDSA
+# (P-256/384/521) and RSA (2048/3072/4096) signing algorithms; it has no ML-DSA
+# (FIPS 204) option. Switch to ML-DSA once cosign and Sigstore's public instance
+# support it. Offline key co-signing (e.g. P-384) is covered in README.md under
+# "Verifying releases".
+signs:
+  - id: cosign-keyless
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "--yes"
+      - "${artifact}"
+    output: true
 brews:
   - name: multimail-pp-cli
     repository:
